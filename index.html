@@ -64,6 +64,7 @@ nav button[aria-current]{color:#fff}
     <div id="timer" hidden></div>
     <div id="tools">
       <button id="flip" aria-label="Сменить камеру" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14-4L4 9m0-5v5h5M4 13a8 8 0 0 0 14 4l2-2m0 5v-5h-5"/></svg></button>
+      <button id="quality"></button>
       <button id="other" aria-label="Видео из галереи"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="4"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m4 18 5-5 4 4 3-3 4 4"/></svg></button>
     </div>
   </div>
@@ -108,7 +109,8 @@ nav button[aria-current]{color:#fff}
 <script>
 const $=i=>document.getElementById(i);
 const cv=$('cv'),g=cv.getContext('2d'),cam=document.createElement('video');
-cam.muted=true;cam.playsInline=true;
+cam.muted=true;cam.playsInline=true;cam.setAttribute('playsinline','');
+cam.style.cssText='position:fixed;left:0;top:0;width:2px;height:2px;opacity:.01;pointer-events:none';document.body.append(cam);
 let ac,tracks=[],cur=null,stream=null,facing='user',fromFile=false,recorder=null,player=null,blob=null,t0=0,preview=null;
 const say=t=>$('msg').textContent=t;
 const audio=()=>{ac=ac||new (window.AudioContext||window.webkitAudioContext)();ac.resume();return ac};
@@ -259,11 +261,26 @@ function ready(){
   const src=fromFile||!!stream;
   if(!recorder)say(!cur?'Листайте треки':!src?'Включите камеру или возьмите видео':fromFile?'Нажмите на центр: музыка наложится на видео':'Листайте треки. Нажмите на центр для записи');
 }
-function draw(){
+// качество записи: 720p легче для телефона, 1080p чётче
+let hd=false;try{hd=localStorage.getItem('story-music-hd')==='1'}catch(e){}
+function setQuality(v){
+  hd=v;cv.width=hd?1080:720;cv.height=hd?1920:1280;
+  $('quality').textContent=hd?'1080p':'720p';$('quality').setAttribute('aria-label','Качество записи: '+$('quality').textContent);
+  try{localStorage.setItem('story-music-hd',hd?'1':'0')}catch(e){}
+}
+setQuality(hd);
+$('quality').onclick=async()=>{
+  if(recorder)return;setQuality(!hd);
+  if(stream&&!fromFile)await startCam();
+  say(hd?'1080p: чётче, но телефону тяжелее':'720p: легче и плавнее');
+};
+let drawn=0;
+function draw(now=0){
+  if(now-drawn<30){requestAnimationFrame(draw);return}drawn=now;
   const w=cam.videoWidth,h=cam.videoHeight;
-  cv.classList.toggle('empty',!(w&&(stream||fromFile)));g.fillStyle='#000';g.fillRect(0,0,720,1280);
+  cv.classList.toggle('empty',!(w&&(stream||fromFile)));g.fillStyle='#000';g.fillRect(0,0,cv.width,cv.height);
   if(w&&(stream||fromFile)){
-    const k=Math.max(720/w,1280/h);g.save();g.translate(360,640);
+    const k=Math.max(cv.width/w,cv.height/h);g.save();g.translate(cv.width/2,cv.height/2);
     if(stream&&!fromFile&&facing==='user')g.scale(-1,1);
     g.drawImage(cam,-w*k/2,-h*k/2,w*k,h*k);g.restore();
   }
@@ -275,7 +292,7 @@ const stopCam=()=>{stream?.getTracks().forEach(t=>t.stop());stream=null};
 async function startCam(){
   stopCam();fromFile=false;
   try{
-    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:1920},height:{ideal:1080}}});
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:hd?1920:1280},height:{ideal:hd?1080:720},frameRate:{ideal:30,max:30}}});
     cam.srcObject=stream;await cam.play();
     $('hint').hidden=true;$('flip').hidden=false;ready();
   }catch(e){
@@ -299,7 +316,7 @@ async function start(){
   const mix=new MediaStream([...cv.captureStream(30).getVideoTracks(),...dest.stream.getAudioTracks()]);
   const type=['video/mp4;codecs=avc1.42E01E,mp4a.40.2','video/mp4','video/webm;codecs=vp9,opus','video/webm'].find(t=>MediaRecorder.isTypeSupported(t));
   const parts=[];
-  recorder=new MediaRecorder(mix,{...(type&&{mimeType:type}),videoBitsPerSecond:6e6});
+  recorder=new MediaRecorder(mix,{...(type&&{mimeType:type}),videoBitsPerSecond:hd?10e6:5e6});
   recorder.ondataavailable=e=>e.data.size&&parts.push(e.data);
   recorder.onstop=()=>{
     blob=new Blob(parts,{type:recorder.mimeType||type});recorder=null;
@@ -311,7 +328,14 @@ async function start(){
   $('ring').classList.add('on');$('shoot').classList.add('lock');$('tools').style.visibility='hidden';$('timer').hidden=false;say('Идёт запись…');
 }
 function stop(){if(recorder?.state==='recording'){recorder.stop();player.stop();if(fromFile){cam.onended=null;cam.pause()}}}
-document.addEventListener('visibilitychange',()=>{if(document.hidden){stop();stopPreview()}});
+function revive(){
+  if(document.hidden||fromFile||!stream)return;
+  const t=stream.getVideoTracks()[0];
+  if(!t||t.readyState==='ended')startCam();else if(cam.paused)cam.play().catch(()=>{});
+}
+document.addEventListener('visibilitychange',()=>{if(document.hidden){stop();stopPreview()}else revive()});
+addEventListener('pageshow',revive);addEventListener('focus',revive);
+setInterval(revive,2000);
 $('again').onclick=()=>{$('result').pause();$('result').hidden=true;cv.hidden=false;$('done').hidden=true;$('shoot').hidden=false;$('tools').style.visibility='';centerCur();ready()};
 $('save').onclick=async()=>{
   const name='story-music.'+(blob.type.includes('mp4')?'mp4':'webm'),file=new File([blob],name,{type:blob.type.split(';')[0]});
@@ -392,6 +416,8 @@ button.track:active{transform:none}
 #subs button.sel{border-color:#fff;transform:scale(1.12)}
 .has-subs #msg{bottom:calc(244px + env(safe-area-inset-bottom))}
 #app:has(#shoot[hidden]) #subs,#app:has(#shoot.lock) #subs{display:none}
+#camView .pill,#camView~nav,#tools,#msg:not(:empty){-webkit-backdrop-filter:none;backdrop-filter:none}
+#tools #quality{font-size:11px;font-weight:700}
 </style>
 </body>
 </html>
